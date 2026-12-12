@@ -81,11 +81,31 @@ def login(
             "Aucun token, connexion avec identifiants (email=%s)",
             email if email else "env GARMIN_EMAIL",
         )
+    tokenstore = str(store.token_path) if store.exists() else None
     client = Garmin(email, password, return_on_mfa=True)
     try:
-        mfa_status, _ = client.login(str(store.token_path))
+        mfa_status, _ = client.login(tokenstore)
+    except GarminConnectAuthenticationError as exc:
+        if not (tokenstore and email and password):
+            raise GarminAuthError(f"Échec de connexion Garmin : {exc}") from exc
+        logger.warning(
+            "Tokens sauvegardés rejetés par Garmin (%s), nouvelle tentative "
+            "avec les identifiants",
+            exc,
+        )
+        logout(store)
+        try:
+            client = Garmin(email, password, return_on_mfa=True)
+            mfa_status, _ = client.login()
+        except (
+            GarminConnectAuthenticationError,
+            GarminConnectConnectionError,
+            GarminConnectTooManyRequestsError,
+        ) as retry_exc:
+            raise GarminAuthError(
+                f"Échec de connexion Garmin : {retry_exc}"
+            ) from retry_exc
     except (
-        GarminConnectAuthenticationError,
         GarminConnectConnectionError,
         GarminConnectTooManyRequestsError,
     ) as exc:
@@ -98,6 +118,12 @@ def login(
         return session_id
 
     logger.debug("Connexion Garmin réussie sans 2FA")
+    try:
+        _persist_tokens(client, store)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Connexion réussie mais sauvegarde des tokens impossible : %s", exc
+        )
     return client
 
 

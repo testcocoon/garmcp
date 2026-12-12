@@ -24,6 +24,17 @@ class FakeGarminMFA(FakeGarminNoMfa):
         return "needs_mfa", None
 
 
+class FakeGarminStaleTokens(FakeGarminNoMfa):
+    """Client factice : échoue si un tokenstore est fourni, réussit sinon."""
+
+    def login(self, tokenstore=None):
+        if tokenstore:
+            raise garmcp_auth.GarminConnectAuthenticationError(
+                "Failed to retrieve social profile"
+            )
+        return None, None
+
+
 def test_login_without_credentials_raises(monkeypatch, tmp_path):
     monkeypatch.delenv("GARMIN_EMAIL", raising=False)
     monkeypatch.delenv("GARMIN_PASSWORD", raising=False)
@@ -55,6 +66,38 @@ def test_login_mfa_pending_returns_session_id(monkeypatch, tmp_path):
         )
         assert isinstance(result, str)
         assert result in sessions
+    finally:
+        garmcp_auth.Garmin = original
+
+
+def test_login_stale_tokens_retries_with_credentials(monkeypatch, tmp_path):
+    monkeypatch.setenv("GARMIN_EMAIL", "user@example.com")
+    monkeypatch.setenv("GARMIN_PASSWORD", "secret")
+    original = garmcp_auth.Garmin
+    garmcp_auth.Garmin = FakeGarminStaleTokens
+    try:
+        store = TokenStore(tmp_path)
+        store.ensure_dir()
+        store.token_path.write_text(json.dumps({"oauth1_token": "stale"}))
+        result = login(token_store=store)
+        assert isinstance(result, FakeGarminStaleTokens)
+        assert not store.exists()
+    finally:
+        garmcp_auth.Garmin = original
+
+
+def test_login_stale_tokens_without_credentials_raises(monkeypatch, tmp_path):
+    monkeypatch.delenv("GARMIN_EMAIL", raising=False)
+    monkeypatch.delenv("GARMIN_PASSWORD", raising=False)
+    original = garmcp_auth.Garmin
+    garmcp_auth.Garmin = FakeGarminStaleTokens
+    try:
+        store = TokenStore(tmp_path)
+        store.ensure_dir()
+        store.token_path.write_text(json.dumps({"oauth1_token": "stale"}))
+        with pytest.raises(GarminAuthError, match="social profile"):
+            login(token_store=store)
+        assert store.exists()
     finally:
         garmcp_auth.Garmin = original
 
